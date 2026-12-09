@@ -143,7 +143,7 @@ struct SpatialTransitionTests {
           let frame = Array(stream[(unit * frameBytes)..<((unit + 1) * frameBytes)])
           #expect(DDPCRC.crc16(frame.dropFirst(2)) == 0)
           let container = try #require(EMDFContainer.find(frame))
-          #expect(container.payloads.map { $0.0 } == [11, 14])
+          #expect(container.payloads.map { $0.0 } == [2, 11, 14])
         }
       }
     }

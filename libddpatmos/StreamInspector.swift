@@ -22,6 +22,8 @@ public struct DDPStreamInfo: Sendable, Codable {
   public var atmosFrames: UInt64
   public var emdfFrames: UInt64
   public var firstEMDF: DDPEMDFInfo?
+  public var lineDRCProfile: DDPDRCProfile?
+  public var rfDRCProfile: DDPDRCProfile?
   public var bitrate: Double {
     sampleCount > 0 ? Double(bytes) * 8 * Double(sampleRate) / Double(sampleCount) : 0
   }
@@ -110,6 +112,24 @@ struct EMDFContainer {
       primary: primary.map { String(format: "%02x", $0) }.joined(),
       secondary: secondary.map { String(format: "%02x", $0) }.joined())
   }
+
+  func drcProfiles() throws -> (line: DDPDRCProfile?, rf: DDPDRCProfile?) {
+    guard let programme = payloads.first(where: { $0.0 == 2 }) else { return (nil, nil) }
+    var reader = BitReader(bytes: programme.1)
+    guard try reader.read(2) == 0 else { return (nil, nil) }
+    if try reader.read(1) == 1 { _ = try reader.read(16) }
+    if try reader.read(1) == 1 {
+      _ = try reader.read(4)
+    } else if try reader.read(1) == 1 {
+      _ = try reader.read(4)
+    }
+    if try reader.read(1) == 1 { _ = try reader.read(5) }
+    guard try reader.read(1) == 1 else { return (nil, nil) }
+    let line = try reader.read(3)
+    let rf = try reader.read(3)
+    return (DDPDRCProfile.allCases.first { $0.bitstreamID == line },
+            DDPDRCProfile.allCases.first { $0.bitstreamID == rf })
+  }
 }
 
 public enum DDPStreamInspector {
@@ -186,6 +206,12 @@ public enum DDPStreamInspector {
         report.emdfFrames += 1
         if emdf.payloads.contains(where: { $0.0 == 14 }) { report.atmosFrames += 1 }
         if report.firstEMDF == nil { report.firstEMDF = emdf.info }
+        if type == 0, report.lineDRCProfile == nil, report.rfDRCProfile == nil,
+          let profiles = try? emdf.drcProfiles()
+        {
+          report.lineDRCProfile = profiles.line
+          report.rfDRCProfile = profiles.rf
+        }
       }
       report.frameCount += 1
       offset += UInt64(bytes)

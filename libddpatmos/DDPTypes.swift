@@ -21,6 +21,15 @@ public enum DDPDownmixMode: String, Sendable, Codable {
   case loro = "LORO"
 }
 
+public enum DDPDRCProfile: String, Sendable, Codable, CaseIterable {
+  case filmLight = "film-light"
+  case filmStandard = "film-standard"
+  case musicLight = "music-light"
+  case musicStandard = "music-standard"
+  case speech
+  case none
+}
+
 /// Physical order is WAVE order. The bitstream writer performs the AC-3 reorder.
 public enum DDPChannelLayout: String, Sendable, Codable, CaseIterable {
   case stereo = "2.0"
@@ -104,6 +113,9 @@ public struct DDPConfiguration: Sendable, Codable {
   public var downmixMode: DDPDownmixMode = .ltrt
   /// Bitstream metadata only. -31 requests no dialnorm attenuation at playback.
   public var dialogueLevel: Int = -31
+  /// Playback gain metadata for the Line and RF decoder modes.
+  public var lineDRCProfile: DDPDRCProfile = .filmLight
+  public var rfDRCProfile: DDPDRCProfile = .filmLight
   public var sampleRate: Int = 48_000
   public var layout: DDPChannelLayout = .fiveOne
   /// Zero selects up to eight active CPUs; one selects serial execution.
@@ -133,6 +145,7 @@ public struct DDPConfiguration: Sendable, Codable {
   }
   private enum CodingKeys: String, CodingKey {
     case bitrate, downmixMode, dialogueLevel, sampleRate, layout, threads
+    case lineDRCProfile, rfDRCProfile
   }
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -142,6 +155,8 @@ public struct DDPConfiguration: Sendable, Codable {
     sampleRate = try c.decode(Int.self, forKey: .sampleRate)
     layout = try c.decode(DDPChannelLayout.self, forKey: .layout)
     threads = try c.decodeIfPresent(Int.self, forKey: .threads) ?? 0
+    lineDRCProfile = try c.decodeIfPresent(DDPDRCProfile.self, forKey: .lineDRCProfile) ?? .filmLight
+    rfDRCProfile = try c.decodeIfPresent(DDPDRCProfile.self, forKey: .rfDRCProfile) ?? .filmLight
   }
   func validate() throws {
     guard (0...128).contains(threads) else {
@@ -175,4 +190,6 @@ public struct DDPEncodingReport: Sendable, Codable {
   public var dialogueLevel: Int? = nil
   public var loudness: DDPLoudnessReport? = nil
   public var truePeak: DDPTruePeakReport? = nil
+  public var lineDRCProfile: DDPDRCProfile? = nil
+  public var rfDRCProfile: DDPDRCProfile? = nil
 }

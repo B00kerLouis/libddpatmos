@@ -95,6 +95,18 @@ import libddpatmosStatic
           }
           options.configuration.dialogueLevel = n
         }
+      case "--line-drc", "--rf-drc":
+        let option = a[i]
+        let name = try value().lowercased().replacingOccurrences(of: " ", with: "-")
+        guard let profile = DDPDRCProfile(rawValue: name) else {
+          let profiles = DDPDRCProfile.allCases.map(\.rawValue).joined(separator: ", ")
+          throw DDPError.invalidConfiguration("\(option) expects one of \(profiles)")
+        }
+        if option == "--line-drc" {
+          options.configuration.lineDRCProfile = profile
+        } else {
+          options.configuration.rfDRCProfile = profile
+        }
       case "--loudness":
         guard let mode = DDPLoudnessMode(rawValue: try value().lowercased()) else {
           throw DDPError.invalidConfiguration("Loudness mode must be measure or off")
@@ -191,6 +203,9 @@ import libddpatmosStatic
         --downmix-mode MODE   LTRT|LORO, default LTRT
         --layout LAYOUT       Ordinary PCM channel layout in WAVE order
         --dialnorm VALUE      measure (default), or explicit metadata -31...-1
+        --line-drc PROFILE    Line mode playback profile, default film-light
+        --rf-drc PROFILE      RF mode playback profile, default film-light
+                              film-light|film-standard|music-light|music-standard|speech|none
         --loudness MODE       measure|off, default measure; never normalizes PCM
         --ture-peak-limter DBTP  Decoded EC3 peak ceiling, default -2.5 (-60...0)
     -sc,--spatial-clusters N   Atmos transport elements: 12|14|16, default 16

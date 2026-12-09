@@ -41,7 +41,12 @@ struct ParallelTests {
         try serial.encode(pcm, at: UInt64(unit * 1536))
           == parallel.encode(pcm, at: UInt64(unit * 1536)))
     }
-    #expect(try serial.finish() == parallel.finish())
+    let final = try serial.finish()
+    #expect(try final == parallel.finish())
+    let container = try #require(EMDFContainer.find(Array(final)))
+    #expect(container.payloads.map(\.0) == [2, 11, 14])
+    let profiles = try container.drcProfiles()
+    #expect(profiles.line == .filmLight && profiles.rf == .filmLight)
   }
   @Test func oldConfigurationJSONDefaultsToAutomaticWorkers() throws {
     let data = try JSONEncoder().encode(DDPConfiguration())

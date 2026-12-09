@@ -14,6 +14,9 @@ public final class DDPEncoder {
   private let dependentStream: Bool
   private let streamBitrate: Int
   private let customChannelMap: Int
+  private let programmeMetadata: [UInt8]
+  private var drc: DDPDRCAnalyzer?
+  private var fullMixDRC: DDPDRCAnalyzer?
   private var synthesisOverlap: [[Double]] = []
   private(set) var reconstructedPCM: [[Double]] = []
   private var reconstructOutput = false
@@ -30,12 +33,17 @@ public final class DDPEncoder {
     self.configuration = configuration
     dependentStream = false
     customChannelMap = 0
+    programmeMetadata = EMDFProtection.wrap([(2, configuration.drcProgrammeInformation)])
     let extensionProfile = configuration.layout.extensionProfile
     streamBitrate = extensionProfile != nil ? configuration.bitrate / 2 : configuration.bitrate
     inputFrameCount = streamBitrate * 1000 * 1536 / configuration.sampleRate / 8 > 4096 ? 768 : 1536
     overlap = Array(
       repeating: [Double](repeating: 0, count: 256), count: configuration.layout.codedOrder.count)
+    drc = DDPDRCAnalyzer(
+      layout: configuration.layout, sampleRate: configuration.sampleRate, compatibility: true)
     if let extensionProfile {
+      fullMixDRC = DDPDRCAnalyzer(
+        layout: configuration.layout, sampleRate: configuration.sampleRate, compatibility: false)
       var c = configuration
       c.layout = extensionProfile.layout
       c.bitrate = configuration.bitrate - streamBitrate
@@ -52,19 +60,31 @@ public final class DDPEncoder {
     streamBitrate = configuration.bitrate
     self.inputFrameCount = inputFrameCount
     customChannelMap = channelMap
+    programmeMetadata = EMDFProtection.wrap([(2, configuration.drcProgrammeInformation)])
     overlap = Array(
       repeating: [Double](repeating: 0, count: 256), count: configuration.layout.codedOrder.count)
   }
   public func reset() {
     frameIndex = 0
     for c in overlap.indices { overlap[c] = [Double](repeating: 0, count: 256) }
+    drc = DDPDRCAnalyzer(
+      layout: configuration.layout, sampleRate: configuration.sampleRate, compatibility: true)
+    if dependent != nil {
+      fullMixDRC = DDPDRCAnalyzer(
+        layout: configuration.layout, sampleRate: configuration.sampleRate, compatibility: false)
+    }
     dependent?.reset()
     if reconstructOutput { enableReconstruction() }
   }
   public func encode(_ interleaved: [Float]) throws -> Data {
-    try encode(interleaved, emdf: [], complexity: 0)
+    try encode(interleaved, emdf: programmeMetadata, complexity: 0)
   }
   func encode(_ interleaved: [Float], emdf: [UInt8], complexity: Int) throws -> Data {
+    try encode(interleaved, emdf: emdf, complexity: complexity, dependentDRC: nil)
+  }
+  private func encode(
+    _ interleaved: [Float], emdf: [UInt8], complexity: Int, dependentDRC: DDPDRCWords?
+  ) throws -> Data {
     let c = configuration
     guard interleaved.count == inputFrameCount * c.layout.channels else {
       throw DDPError.invalidConfiguration(
@@ -86,6 +106,8 @@ public final class DDPEncoder {
       throw DDPError.invalidConfiguration("Frame exceeds E-AC-3 4096-byte limit")
     }
     let blockCount = inputFrameCount / 256
+    var nextDRC = drc
+    let drcWords = dependentDRC ?? nextDRC!.measure(interleaved, configuration: c, lastDependent: false)
     let initialOverlap = overlap
     let channels = DDPParallel.map(count: order.count, threads: c.resolvedThreads) { coded in
       let source = order[coded]
@@ -108,13 +130,12 @@ public final class DDPEncoder {
       }
       return DDPChannelAnalysis(spectra: spectra, tail: previous)
     }
-    overlap = channels.map { $0.tail }
     var blocks = (0..<blockCount).map { b in channels.map { $0.spectra[b] } }
     // Reuse exponents for spectrally stable channels. Low-rate frames use a
     // shared maximum envelope so side information cannot consume the entire
     // frame budget. The envelope always bounds every represented coefficient.
     for ch in order.indices {
-      let force = streamBitrate < order.count * 64 || (!emdf.isEmpty && streamBitrate < 640)
+      let force = streamBitrate < order.count * 64 || (complexity > 0 && streamBitrate < 640)
       let first = blocks[0][ch]
       let stable = blocks.dropFirst().allSatisfy { block in
         zip(first.exponents, block[ch].exponents).reduce(0) { $0 + abs($1.0 - $1.1) } < 500
@@ -141,7 +162,7 @@ public final class DDPEncoder {
     let overhead =
       serialize(
         blocks: blocks, snr: 0, frameBytes: frameBytes, includeMantissas: false, emdf: emdf,
-        complexity: complexity
+        complexity: complexity, drcWords: drcWords
       ).count + 18
     guard overhead <= frameBytes * 8 else {
       throw DDPError.invalidConfiguration(
@@ -162,21 +183,9 @@ public final class DDPEncoder {
       DDPAllocation.quantize(finalBlocks[$0], snr: selectedSNR, reconstruct: reconstruct)
     }
     let mantissaBlocks = quantized.map(\.bits)
-    if reconstruct {
-      reconstructedPCM = order.map { _ in [Double]() }
-      for block in quantized {
-        for channel in order.indices {
-          let windowed = DDPTransform.inverse(block.coefficients[channel])
-          reconstructedPCM[channel] += (0..<256).map {
-            synthesisOverlap[channel][$0] + windowed[$0]
-          }
-          synthesisOverlap[channel] = Array(windowed[256..<512])
-        }
-      }
-    }
     var writer = serialize(
       blocks: blocks, snr: low, frameBytes: frameBytes, includeMantissas: true, emdf: emdf,
-      complexity: complexity, mantissaBlocks: mantissaBlocks)
+      complexity: complexity, drcWords: drcWords, mantissaBlocks: mantissaBlocks)
     guard writer.count <= frameBytes * 8 - 18 else {
       throw DDPError.invalidConfiguration("Internal bit allocation overflow")
     }
@@ -189,8 +198,8 @@ public final class DDPEncoder {
         associatedAudio: writer.authenticatedAudioBytes())
     }
     DDPCRC.finishFrame(&writer.bytes)
-    frameIndex += 1
     var data = Data(writer.bytes)
+    var nextFullMixDRC = fullMixDRC
     if let dependent {
       let sources = c.layout.extensionProfile!.sources
       var rear = [Float]()
@@ -198,15 +207,33 @@ public final class DDPEncoder {
       for f in 0..<inputFrameCount {
         for source in sources { rear.append(interleaved[f * c.layout.channels + source]) }
       }
-      data.append(try dependent.encode(rear))
-      if reconstruct { reconstructedPCM += dependent.reconstructedPCM }
+      let fullMixWords = nextFullMixDRC!.measure(interleaved, configuration: c, lastDependent: true)
+      data.append(try dependent.encode(
+        rear, emdf: dependent.programmeMetadata, complexity: 0, dependentDRC: fullMixWords))
+    }
+    drc = nextDRC
+    fullMixDRC = nextFullMixDRC
+    overlap = channels.map { $0.tail }
+    frameIndex += 1
+    if reconstruct {
+      reconstructedPCM = order.map { _ in [Double]() }
+      for block in quantized {
+        for channel in order.indices {
+          let windowed = DDPTransform.inverse(block.coefficients[channel])
+          reconstructedPCM[channel] += (0..<256).map {
+            synthesisOverlap[channel][$0] + windowed[$0]
+          }
+          synthesisOverlap[channel] = Array(windowed[256..<512])
+        }
+      }
+      if let dependent { reconstructedPCM += dependent.reconstructedPCM }
     }
     return data
   }
 
   private func serialize(
     blocks: [[DDPAllocation.Spectrum]], snr: Int, frameBytes: Int, includeMantissas: Bool,
-    emdf: [UInt8], complexity: Int, mantissaBlocks: [BitWriter] = []
+    emdf: [UInt8], complexity: Int, drcWords: DDPDRCWords, mantissaBlocks: [BitWriter] = []
   ) -> BitWriter {
     let c = configuration
     let acmod = c.layout.acmod
@@ -225,7 +252,8 @@ public final class DDPEncoder {
     w.write(lfe ? 1 : 0, 1)
     w.write(16, 5)
     w.write(-c.dialogueLevel, 5)
-    w.write(0, 1)
+    w.write(drcWords.rf == nil ? 0 : 1, 1)
+    if let rf = drcWords.rf { w.write(rf, 8) }
     // Replacement side channels plus the rear pair keep the full physical
     // mapping explicit in both legacy and extended decoder channel arrays.
     if dependentStream {
@@ -254,7 +282,7 @@ public final class DDPEncoder {
     w.authenticationExclusions.append(infoStart..<w.count)
     if blockCount != 6, !dependentStream { w.write(frameIndex % 2 == 0 ? 1 : 0, 1) }
     let additionalStart = w.count
-    if emdf.isEmpty {
+    if complexity == 0 {
       w.write(0, 1)
     } else {
       w.write(1, 1)
@@ -288,7 +316,8 @@ public final class DDPEncoder {
     w.write(0, 1)  // no block-start offsets
     for (index, block) in blocks.enumerated() {
       for _ in 0..<fbw { w.write(0, 1) }  // zero-BAP bins reconstruct as true zero
-      w.write(0, 1)  // dynamic range absent
+      w.write(drcWords.line.isEmpty ? 0 : 1, 1)
+      if !drcWords.line.isEmpty { w.write(drcWords.line[index], 8) }
       w.write(0, 1)  // no spectral extension strategy
       if acmod == 2 {
         if index > 0 { w.write(0, 1) } else { w.write(0, 4) }  // initial stereo rematrix flags

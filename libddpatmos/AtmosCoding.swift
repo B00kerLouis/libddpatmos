@@ -265,10 +265,12 @@ final class AtmosDDPEncoder {
     let positions = frame.positions
     let matrices = analyze(elements: elements, downmix: downmix)
     let objectMetadata = AtmosMetadataCoding.oamd(positions)
+    let programmeInformation = core.configuration.drcProgrammeInformation
     func packet(_ index: Int) -> (bytes: [UInt8], matrix: [[[Double]]]) {
       let reduced = reduceBands(matrices, to: index)
       return (
         EMDFProtection.wrap([
+          (2, programmeInformation),
           (11, objectMetadata),
           (14, AtmosMetadataCoding.joc(reduced, sequence: sequence.value, bandIndex: index)),
         ]), reduced

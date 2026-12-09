@@ -24,6 +24,7 @@ The original `libddpatmos` Framework target still produces a dynamic
 source directory; there is no second codec implementation. The `ddpatmos` scheme
 builds both the standalone CLI and the dynamic Framework. Both arm64 and x86_64
 builds are supported. CI verifies both architectures and the linkage types.
+Xcode places the Release products in `Build/Product/Release`.
 
 ## CLI
 
@@ -43,6 +44,8 @@ ddpatmos probe master.atmos
 | `--downmix-mode` | LTRT or LORO | LTRT |
 | `--layout` | Ordinary PCM layout | WAVE mask, then unambiguous channel count |
 | `--dialnorm` | `measure`, or explicit metadata -31 through -1 | measure, metadata -31 |
+| `--line-drc` | Playback DRC profile for Line mode | `film-light` |
+| `--rf-drc` | Playback DRC profile for RF mode | `film-light` |
 | `--loudness` | `measure` or `off`; never applies normalization | measure |
 | `--ture-peak-limter` | Decoded EC3 true peak ceiling in dBTP, -60...0 | -2.5 |
 | `-sc`, `--spatial-clusters` | Atmos elements including LFE:12,14,16 | 16 |
@@ -61,6 +64,28 @@ Sources include PCM WAVE/RF64/CAF, ADM BWF, DAMF and implemented PCM IAB MXF.
 DAMF has one legal entry:the `.atmos` manifest. Standalone `.audio` and directory
 entries are rejected. IAB DLC and anisotropic spread fail explicitly. PCM admits
 16/24/32-bit integers and32/64-bit floating point in the supported containers.
+
+### Playback dynamic range control
+
+Line and RF mode each accept `film-light`, `film-standard`, `music-light`,
+`music-standard`, `speech`, and `none`. The encoder derives block-level Line
+words (`dynrng`) and frame-level RF words (`compr`) from the selected curves,
+signal level, and dialnorm. RF uses additional peak headroom for playback.
+`none` disables the corresponding profile curve. When Line remains enabled,
+RF can still write peak protection so that an RF decoder does not fall back to
+Line compression. Both set to `none` omit the independent stream's DRC words.
+
+The gain words affect playback through the decoder. They do not scale the
+encoder input or enter the file true-peak measurement. Atmos DRC is derived from
+its 5.1 compatibility presentation. For 6.x and 7.x, the independent stream
+carries its own downmix gain words and the dependent stream carries the complete
+presentation's words. The stream also carries both profile identifiers in the
+EMDF programme information payload. Encode and `inspect` reports expose them
+as `lineDRCProfile` and `rfDRCProfile`.
+
+```sh
+ddpatmos -i input.wav -o output.ec3 --line-drc film-light --rf-drc speech
+```
 
 ### True peak soft limiter
 
@@ -132,8 +157,10 @@ RAM array or an additional PCM pass.
 import Foundation
 import libddpatmos
 
-let options = DDPFileOptions(configuration:
-    DDPConfiguration(bitrate: 768, downmixMode: .ltrt, threads: 0))
+var configuration = DDPConfiguration(bitrate: 768, downmixMode: .ltrt, threads: 0)
+configuration.lineDRCProfile = .filmLight
+configuration.rfDRCProfile = .speech
+let options = DDPFileOptions(configuration: configuration)
 let report = try DDPFileEncoder.encode(
     input: URL(fileURLWithPath: inputPath),
     output: URL(fileURLWithPath: outputPath),

@@ -41,7 +41,8 @@ struct DecoderInteropTests {
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: Self.decoder!)
         process.arguments = [
-          "-v", "error", "-err_detect", "explode", "-i", input.path, "-f", "f32le", "-",
+          "-v", "error", "-err_detect", "explode", "-drc_scale", "0", "-f", "eac3", "-i", input.path,
+          "-f", "f32le", "-",
         ]
         process.standardOutput = pipe
         process.standardError = errors
@@ -50,10 +51,11 @@ struct DecoderInteropTests {
         process.waitUntilExit()
         try errors.close()
         #expect(process.terminationStatus == 0)
-        #expect(try Data(contentsOf: errorURL).isEmpty)
+        let diagnostics = try String(contentsOf: errorURL, encoding: .utf8)
+        #expect(diagnostics.isEmpty, "\(rate) Hz \(layout.rawValue): \(diagnostics)")
         let samples = decoded.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
         let frames = samples.count / layout.channels
-        #expect(frames == 5 * encoder.inputFrameCount)
+        try #require(frames == 5 * encoder.inputFrameCount)
         for channel in 0..<layout.channels {
           let hz = layout.lfeChannel == channel ? 60 : 200 + channel * 100
           var power = 0.0

@@ -223,6 +223,7 @@ public enum DDPFileEncoder {
       encodingSeconds: Double(ended - encodeStart) / 1e9,
       workerLimit: configuration.resolvedThreads, metadataIndexBytes: info.metadataIndexBytes,
       dialogueLevel: configuration.dialogueLevel, loudness: loudness,
-      truePeak: feedback.report(atmos: info.isAtmos))
+      truePeak: feedback.report(atmos: info.isAtmos),
+      lineDRCProfile: configuration.lineDRCProfile, rfDRCProfile: configuration.rfDRCProfile)
   }
 }
